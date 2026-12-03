@@ -1,0 +1,9 @@
+.DS_Store
+._*
+*.bak
+*.bak_*
+*.orig
+*.log
+*.swp
+__pycache__/
+opencore-*.txt
