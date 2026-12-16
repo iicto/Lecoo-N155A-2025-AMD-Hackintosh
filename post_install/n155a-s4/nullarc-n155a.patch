@@ -1,0 +1,57 @@
+--- a/src/sleeppolicy/PhxSleepPolicy.cpp
++++ b/src/sleeppolicy/PhxSleepPolicy.cpp
+@@ -113,6 +113,20 @@
+     return 0;
+ }
+ SYSCTL_PROC(_debug, OID_AUTO, phxsleep_ecreg_now, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, ecRegNow, "I", "write 1: evaluate the EC's _REG(3, 1) now");
++static int readN155ALid(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) {
++    int value = -1;
++    OSDictionary *m = IOService::nameMatching("PNP0C09");
++    IOService *svc = m ? IOService::copyMatchingService(m) : nullptr;
++    if (m) m->release();
++    if (svc && svc->metaCast("IOACPIPlatformDevice")) {
++        IOACPIPlatformDevice *ec = static_cast<IOACPIPlatformDevice *>(svc);
++        UInt32 result = 0;
++        if (ec->evaluateInteger("NLST", &result) == kIOReturnSuccess) value = (int)result;
++    }
++    if (svc) svc->release();
++    return sysctl_handle_int(oidp, &value, 0, req);
++}
++SYSCTL_PROC(_debug, OID_AUTO, n155a_lid, CTLTYPE_INT | CTLFLAG_RD, nullptr, 0, readN155ALid, "I", "N155A EC LSTE and LIDS");
+ static thread_call_t gEcCall;
+
+ // At the initial power-on too. ACPICA runs _REG(EmbeddedControl, 1) only for the OperationRegions of that space, and the
+@@ -142,7 +156,7 @@
+
+ bool PhxSleepPolicy::start(IOService *provider) {
+     if (!IOService::start(provider)) return false;
+-    sysctl_register_oid(&sysctl__debug_phxsleep_installed); sysctl_register_oid(&sysctl__debug_phxsleep_calls);
++    sysctl_register_oid(&sysctl__debug_n155a_lid); sysctl_register_oid(&sysctl__debug_phxsleep_installed); sysctl_register_oid(&sysctl__debug_phxsleep_calls);
+     sysctl_register_oid(&sysctl__debug_phxsleep_last_type); sysctl_register_oid(&sysctl__debug_phxsleep_last_mode);
+     sysctl_register_oid(&sysctl__debug_phxsleep_allow_s3);
+     IOPMrootDomain *root = getPMRootDomain();
+--- a/tools/phxwake/phxwake.sh
++++ b/tools/phxwake/phxwake.sh
+@@ -4,20 +4,18 @@
+ #   kext side: PhxBringup holds submissions from the sleep until the queues are adopted again and drops stale VMID
+ #   bindings; PhxAMDFB debug.phxfb_wake=1 opens IOFramebuffer's paging gate; debug.nvaccelfb=9 closes the display
+ #   machine's pending mode change and enables the accelerator.
++/usr/sbin/sysctl -n kern.bootargs | /usr/bin/grep -Eq "(^| )(n155as4=1|n155atest=s4)( |$)" || exit 0
+ export HOME=/Users/Shared; G=/Users/Shared/gpu; P=$G/phxctl/phxctl
+ exec >>/var/log/phxwake.log 2>&1
+ echo "== $(date '+%F %T') wake"
+ [ -e $G/phxboot-off ] && { echo "GPU off (kill switch): nothing to do"; exit 0; }
+ ioreg -rc NMXAccel -d0 | grep -q NMXAccel || { echo "no accelerator: nothing to do"; exit 0; }
++sysctl -w debug.nvaccel_surface_gpu_on=0 || exit 1
+ v=$($P regs 0x2004 | awk '{print $2}')
+ if [ "$v" != "0x00000000" ]; then echo "GPU still up (GRBM_STATUS $v): nothing to do"; exit 0; fi
+ t0=$(date +%s)
+ MC=1 CS=1 ADOPT=1 GFX=1 AG=1 bash $G/full.sh kiqsched | grep -E "^compute:|^gfx:|adopt"
+-killall shutdown 2>/dev/null          # full.sh arms a reboot in case the bring-up hangs the bus
+ sysctl -w debug.phxbos_flush=0 >/dev/null 2>&1
+ sysctl -w debug.phxfb_wake=1 >/dev/null
+ sysctl -w debug.nvaccelfb=9 >/dev/null
+-# what the boot does after the bring-up (gpuclk.sh): clock cap and clock gating
+-$P smu 0x1b 800 | tail -1
+-if [ -x /usr/local/libexec/gpucg.sh ] && [ ! -e $G/gpucg-off ]; then /usr/local/libexec/gpucg.sh all; fi
+ echo "done in $(( $(date +%s) - t0 )) s: GRBM_STATUS $($P regs 0x2004 | awk '{print $2}'), frames $(sysctl -n debug.nvaccel_iop_ok)"
